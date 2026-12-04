@@ -1,0 +1,117 @@
+-- ====================================================================
+-- ПІДСУМКОВИЙ ПРОЄКТ: Когортний аналіз (Retention Rate)
+-- Мета: Очищення сирих даних, розрахунок когорт, стажу (month_offset) 
+--       та агрегація унікальних активних користувачів по місяцях.
+-- ====================================================================
+
+-- --------------------------------------------------------------------
+-- 1. ПЕРШИЙ CTE: Очищення та валідація дат користувачів (users_parsed)
+-- --------------------------------------------------------------------
+WITH users_parsed AS (
+    SELECT 
+        user_id,             -- Унікальний ідентифікатор користувача
+        promo_signup_flag,   -- Прапорець залучення (1 = через промо, 0 = органічно)
+        
+        -- Конструкція CASE перевіряє формат очищеного рядка через регулярні вирази
+        CASE 
+            -- Крок очищення всередині CASE:
+            -- 1) TRIM() прибирає зайві пробіли на початку та в кінці рядка[cite: 1].
+            -- 2) SPLIT_PART(..., ' ', 1) бере лише першу частину до пробілу (відсікає час)[cite: 1].
+            -- 3) REGEXP_REPLACE(..., '[/.]', '-', 'g') замінює всі крапки (.) та слеші (/) на дефіси (-).
+            
+            -- Варіант А: Перевірка шаблону YYYY-MM-DD (наприклад, 2025-01-15)
+            WHEN REGEXP_REPLACE(SPLIT_PART(TRIM(signup_datetime), ' ', 1), '[/.]', '-', 'g') ~ '^\d{4}-\d{1,2}-\d{1,2}$'
+                THEN TO_DATE(REGEXP_REPLACE(SPLIT_PART(TRIM(signup_datetime), ' ', 1), '[/.]', '-', 'g'), 'YYYY-MM-DD')
+            
+            -- Варіант Б: Перевірка шаблону DD-MM-YYYY (наприклад, 15-01-2025 або 15.01.2025)
+            WHEN REGEXP_REPLACE(SPLIT_PART(TRIM(signup_datetime), ' ', 1), '[/.]', '-', 'g') ~ '^\d{1,2}-\d{1,2}-\d{4}$'
+                THEN TO_DATE(REGEXP_REPLACE(SPLIT_PART(TRIM(signup_datetime), ' ', 1), '[/.]', '-', 'g'), 'DD-MM-YYYY')
+            
+            -- Варіант В: Перевірка шаблону DD-MM-YY (двозначний рік, наприклад, 15-01-25)
+            WHEN REGEXP_REPLACE(SPLIT_PART(TRIM(signup_datetime), ' ', 1), '[/.]', '-', 'g') ~ '^\d{1,2}-\d{1,2}-\d{2}$'
+                THEN TO_DATE(REGEXP_REPLACE(SPLIT_PART(TRIM(signup_datetime), ' ', 1), '[/.]', '-', 'g'), 'DD-MM-YY')
+            
+            -- Якщо формат не підійшов під жоден шаблон — повертаємо NULL
+            ELSE NULL 
+        END::TIMESTAMP AS signup_ts -- Перетворюємо результат на тип TIMESTAMP
+    FROM cohort_users_raw
+),
+
+-- --------------------------------------------------------------------
+-- 2. ДРУГИЙ CTE: Очищення та валідація дат подій (events_parsed)
+-- --------------------------------------------------------------------
+events_parsed AS (
+    SELECT 
+        user_id,     -- ID користувача, який скоїв подію
+        event_type,  -- Тип події (login, purchase, view_content тощо)
+        
+        -- Аналогічна логіка очищення та валідації для таблиці подій
+        CASE 
+            -- Перевірка формату YYYY-MM-DD
+            WHEN REGEXP_REPLACE(SPLIT_PART(TRIM(event_datetime), ' ', 1), '[/.]', '-', 'g') ~ '^\d{4}-\d{1,2}-\d{1,2}$'
+                THEN TO_DATE(REGEXP_REPLACE(SPLIT_PART(TRIM(event_datetime), ' ', 1), '[/.]', '-', 'g'), 'YYYY-MM-DD')
+            
+            -- Перевірка формату DD-MM-YYYY
+            WHEN REGEXP_REPLACE(SPLIT_PART(TRIM(event_datetime), ' ', 1), '[/.]', '-', 'g') ~ '^\d{1,2}-\d{1,2}-\d{4}$'
+                THEN TO_DATE(REGEXP_REPLACE(SPLIT_PART(TRIM(event_datetime), ' ', 1), '[/.]', '-', 'g'), 'DD-MM-YYYY')
+            
+            -- Перевірка формату DD-MM-YY
+            WHEN REGEXP_REPLACE(SPLIT_PART(TRIM(event_datetime), ' ', 1), '[/.]', '-', 'g') ~ '^\d{1,2}-\d{1,2}-\d{2}$'
+                THEN TO_DATE(REGEXP_REPLACE(SPLIT_PART(TRIM(event_datetime), ' ', 1), '[/.]', '-', 'g'), 'DD-MM-YY')
+            
+            ELSE NULL 
+        END::TIMESTAMP AS event_ts -- Перетворюємо на тип TIMESTAMP
+    FROM cohort_events_raw
+),
+
+-- --------------------------------------------------------------------
+-- 3. ТРЕТІЙ CTE: Розрахунок активності, когорт та зсуву (user_activity)
+-- --------------------------------------------------------------------
+user_activity AS (
+    SELECT 
+        u.user_id,
+        u.promo_signup_flag,
+        
+        -- Визначаємо місяць когорти (округлюємо дату реєстрації до 1-го числа місяця)
+        DATE_TRUNC('month', u.signup_ts)::DATE AS cohort_month,
+        
+        -- Визначаємо місяць активності (округлюємо дату події до 1-го числа місяця)
+        DATE_TRUNC('month', e.event_ts)::DATE AS activity_month,
+        
+        -- Математичний розрахунок місячного зсуву (month_offset) через функції EXTRACT:
+        -- Формула: (Різниця років між подією і реєстрацією * 12) + (Різниця місяців)
+        -- Дозволяє уникнути неточностей через різну кількість днів у місяцях.
+        (EXTRACT(YEAR FROM e.event_ts) - EXTRACT(YEAR FROM u.signup_ts)) * 12 + 
+        (EXTRACT(MONTH FROM e.event_ts) - EXTRACT(MONTH FROM u.signup_ts)) AS month_offset
+    FROM users_parsed u
+    JOIN events_parsed e ON u.user_id = e.user_id -- З'єднуємо таблиці за ID користувача
+    WHERE 
+        -- Блок фільтрації та очищення «шуму»:
+        u.signup_ts IS NOT NULL            -- 1. Виключаємо користувачів без дат реєстрації
+        AND e.event_ts IS NOT NULL         -- 2. Виключаємо події без дат
+        AND e.event_ts >= u.signup_ts      -- 3. Перевіряємо, щоб подія не була раніше дати реєстрації
+        AND e.event_type IS NOT NULL       -- 4. Виключаємо події з порожнім типом (NULL)
+        AND e.event_type != 'test_event'   -- 5. Виключаємо технічні / тестові події
+        -- Примітка: Подія 'registration' проходить фільтри, створюючи активність у 0-му місяці.
+)
+
+-- --------------------------------------------------------------------
+-- 4. ФІНАЛЬНИЙ БЛОК SELECT: Агрегація та вивантаження даних
+-- --------------------------------------------------------------------
+SELECT 
+    promo_signup_flag,                    -- Канал залучення клієнта
+    cohort_month,                         -- Місяць когорти
+    month_offset,                         -- Стаж клієнта в місяцях (0, 1, 2 і т.д.)
+    COUNT(DISTINCT user_id) AS users_total -- Підрахунок унікальних активних користувачів
+FROM user_activity
+WHERE 
+    -- Суворе обмеження періоду спостереження за активністю: з січня по червень 2025 року
+    activity_month BETWEEN '2025-01-01' AND '2025-06-01'
+GROUP BY 
+    promo_signup_flag,
+    cohort_month,
+    month_offset
+ORDER BY 
+    promo_signup_flag ASC,                -- Сортування: спочатку органічні, потім промо
+    cohort_month ASC,                     -- Хронологічне сортування місяців когорт
+    month_offset ASC;                     -- Послідовне сортування місяців зсуву (0, 1, 2...)
