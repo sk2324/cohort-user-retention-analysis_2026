@@ -26,7 +26,7 @@ Data quality issues resolved during preparation: dates stored as strings in mult
 
 ## Part 1. SQL: Preparing the Cohort Data
 
-The query (see [`cohort_analysis.sql`](https://github.com/sk2324/cohort-user-retention-analysis_2026/blob/main/cohort_analysis.sql)) is structured using four CTEs:
+The query (see [`cohort_analysis.sql`](https://github.com/sk2324/cohort-user-retention-analysis_2026/blob/main/Sql_cohort_analys.txt)) is structured using four CTEs:
 
 1. **`users_parsed` CTE** — cleaned `signup_datetime`: trimmed whitespace, stripped timestamps, standardized separators with `REGEXP_REPLACE()`, validated date patterns (`YYYY-MM-DD`, `DD-MM-YYYY`, `DD-MM-YY`), and converted values to `TIMESTAMP` via `TO_DATE()`.
 2. **`events_parsed` CTE** — applied the same regex normalization and date parsing pipeline to `event_datetime`.
