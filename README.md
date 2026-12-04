@@ -43,10 +43,10 @@ The aggregated query output was imported into Google Sheets (tabs: `Data`, `Coho
 - **Retention Rate Table (%)** — mirrors the cohort matrix structure, calculating each period's active users as a percentage of Month 0 (`Month 0 = 100%`), keeping future/unobserved periods blank.
 - **Interactive Slicer (`promo_signup_flag`)** — filters both cohort matrices dynamically between promo users (`1`), organic users (`0`), and total combined traffic (600 starting users across 6 cohorts).
 
-![Cohort tables, promo users](images/Screen3.png)
+![Cohort tables, promo users](Screen3.png)
 *Cohort tables filtered by promo users (`promo_signup_flag = 1`): active user counts and Retention Rate by month*
 
-![Cohort tables, organic users](images/Screen2.png)
+![Cohort tables, organic users](Screen2.png)
 *Cohort tables filtered by organic users (`promo_signup_flag = 0`): active user counts and Retention Rate by month*
 
 ## Key Findings & Conclusion
